@@ -39,7 +39,20 @@ def _band_setup(hdul, axes):
     return center, nchan * abs(step)
 
 
-def _baseline_scale(hdul, store):
+def _resolve_sites(names, station_map):
+    aliases = (_STATION_NAMES if station_map is None else
+               {label.strip().upper(): site.strip().upper() for label, site in station_map.items()})
+    labels = [str(name).strip().upper() for name in names]
+    sites = tuple(aliases.get(label, label) for label in labels)
+    unknown = {f"{label} -> {site}" for label, site in zip(labels, sites)
+               if site not in const.known_stations}
+    if unknown:
+        raise ValueError(f"No ngehtsim station model for: {', '.join(sorted(unknown))}. "
+                         "Add or correct these labels in station_map using canonical ngehtsim names.")
+    return sites
+
+
+def _baseline_scale(hdul, store, station_map):
     header, groups = hdul[0].header, hdul[0].data
     axes = {header[f"CTYPE{i}"].split("-")[0].strip().upper(): i
             for i in range(2, header["NAXIS"] + 1) if f"CTYPE{i}" in header}
@@ -61,11 +74,7 @@ def _baseline_scale(hdul, store):
     used = np.unique((a1_number, a2_number))
     rows = [table_index[number] for number in used]
     a1, a2 = np.searchsorted(used, a1_number), np.searchsorted(used, a2_number)
-    names = [str(antennas["ANNAME"][i]).strip().upper() for i in rows]
-    sites = tuple(_STATION_NAMES.get(name, name) for name in names)
-    unknown = set(sites) - set(const.known_stations)
-    if unknown:
-        raise ValueError(f"No ngehtsim station model for: {', '.join(sorted(unknown))}")
+    sites = _resolve_sites(antennas["ANNAME"][rows], station_map)
 
     date = Time(float(np.min(mjd)), format="mjd", scale="utc").datetime
     settings = dict(source=header["OBJECT"], RA=ra_deg / 15, DEC=dec,
@@ -111,15 +120,18 @@ def _baseline_scale(hdul, store):
     return factor
 
 
-def apriori_calibrate_uvfits(input_path, output_path, *, weather_store):
+def apriori_calibrate_uvfits(input_path, output_path, *, weather_store, station_map=None):
     """Convert relative, single-source random-groups UVFITS to Jy in a new file.
 
     Compute a scalar per visibility row at the mean band frequency, using
     exact MERRA-2 weather, an opacity-adjusted SEFD for each antenna, and
     the EHT2022 receiver preset for Band 6. The weather_store argument is
-    a local Zarr store path. Times, coordinates, flags, and receptor and
-    other FITS metadata are preserved, without re-averaging. An already
-    Jy-calibrated input or an existing output is rejected.
+    a local Zarr store path. The default ``station_map`` uses EHT aliases;
+    pass a dictionary of UVFITS labels to canonical ngehtsim names to
+    replace it. Unmapped canonical names are accepted. Times, coordinates,
+    flags, and receptor and other FITS metadata are preserved, without
+    re-averaging. An already Jy-calibrated input or an existing output is
+    rejected.
     """
     input_path = Path(input_path).expanduser()
     output_path = Path(output_path).expanduser()
@@ -137,7 +149,7 @@ def apriori_calibrate_uvfits(input_path, output_path, *, weather_store):
             raise ValueError("Expected real, imaginary and weight values along the COMPLEX axis.")
         store = ZarrWeatherStore(str(Path(weather_store).expanduser()))
         with iers.conf.set_temp("auto_download", False):
-            factor = _baseline_scale(hdul, store)
+            factor = _baseline_scale(hdul, store, station_map)
         scale = factor.reshape((len(data),) + (1,) * (data.ndim - 2))
         data[..., 0] *= scale
         data[..., 1] *= scale

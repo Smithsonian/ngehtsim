@@ -30,9 +30,12 @@ def relative_uvfits(tmp_path):
 
 
 def test_apriori_scales_rows_without_rebuilding_uvfits(relative_uvfits, tmp_path, monkeypatch):
-    def scale(hdul, store):
+    aliases = {"AA": "ALMA", "PV": "IRAM"}
+
+    def scale(hdul, store, station_map):
         assert store == str(tmp_path)
         assert not iers.conf.auto_download
+        assert station_map == aliases
         return np.array([4.0, 8.0])
 
     monkeypatch.setattr(calibration, "_baseline_scale", scale)
@@ -40,7 +43,8 @@ def test_apriori_scales_rows_without_rebuilding_uvfits(relative_uvfits, tmp_path
     output = tmp_path / "scaled.uvfits"
     original = relative_uvfits.read_bytes()
     with iers.conf.set_temp("auto_download", True):
-        calibration.apriori_calibrate_uvfits(relative_uvfits, output, weather_store=tmp_path)
+        calibration.apriori_calibrate_uvfits(relative_uvfits, output, weather_store=tmp_path,
+                                              station_map=aliases)
         assert iers.conf.auto_download
     assert relative_uvfits.read_bytes() == original
     with fits.open(relative_uvfits) as raw, fits.open(output, checksum=True) as scaled:
@@ -64,3 +68,12 @@ def test_apriori_rejects_jy_input_and_existing_output(relative_uvfits, tmp_path)
     assert not output.exists()
     with pytest.raises(FileExistsError, match="Output already exists"):
         calibration.apriori_calibrate_uvfits(relative_uvfits, relative_uvfits, weather_store=tmp_path)
+
+
+def test_station_map_replaces_defaults_and_accepts_canonical_names():
+    assert calibration._resolve_sites(["AA", "PV", "NOEMA"], None) == ("ALMA", "IRAM", "NOEMA")
+    assert calibration._resolve_sites(
+        [" AA ", "XY", "NOEMA"], {"aa": "apex", "xy": " iram "}
+    ) == ("APEX", "IRAM", "NOEMA")
+    with pytest.raises(ValueError, match=r"PV -> PV.*station_map"):
+        calibration._resolve_sites(["PV"], {})
